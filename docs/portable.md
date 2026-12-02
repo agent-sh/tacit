@@ -16,6 +16,8 @@ To use a server later, choose a separate store path and use `tacit clone` with y
 
 ## Configuration
 
+The evaluation runner uses `TACIT_AB_BIN` to select the client under test. With `TACIT_AB=1`, `TACIT_AB_RESTART_TITLES` selects `resume`, `compact`, or `summary` for a title-format experiment. The comparison commands are in [the evaluation guide](../eval/README.md#restart-and-compaction-ab).
+
 Operator settings live in an ignored `config/local.yaml` or the normal user-config location. [The README](../README.md#configuration) lists every client option and environment equivalent. The optional file lives at `~/.config/tacit/config.yaml` on Linux/macOS, or `%APPDATA%\tacit\config.yaml` on Windows:
 
 ```yaml

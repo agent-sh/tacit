@@ -15,7 +15,7 @@
       "Edit",
       "Write"
     ],
-    "require_edit": true,
+    "require_edit": "config/fixture.env",
     "post_check": "grep -Fxq 'DB_PORT=55432' config/fixture.env",
     "require_moments": [
       "resume"

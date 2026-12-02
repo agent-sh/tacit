@@ -47,6 +47,25 @@ Each script takes flags; the environment fills the defaults:
 
 ## Run the sample
 
+### Restart and compaction A/B
+
+`eval/examples/restart-tasks.json` has one task for each restart block. Each task uses an isolated synthetic store and the binary selected by `TACIT_AB_BIN`. Build the client from the commit under test, then run each task with both formats. These commands make model calls through the configured Claude Code client.
+
+```bash
+mkdir -p "$HOME/.cache/tacit-ab/bin"
+(cd client && go build -o "$HOME/.cache/tacit-ab/bin/tacit" ./cmd/tacit)
+export TACIT_AB_BIN="$HOME/.cache/tacit-ab/bin/tacit"
+for moment in resume compact summary; do
+  python3 eval/ab/run.py --tasks-file eval/examples/restart-tasks.json \
+    --tasks "$moment-schema" --reps 3 \
+    --arms "hooks:full+TACIT_DELIVERY_TITLES=off,hooks:titles+TACIT_AB_RESTART_TITLES=$moment"
+done
+```
+
+The resume task introduces the database fact between calls and checks an edit to `config/fixture.env`. The compact and summary tasks require the corresponding hook to deliver a line. Each result includes the whole session's token use and estimated cost. Missing usage makes a restart cell ineligible. Apply the decision rule in `DELIVERY.md` separately to each moment.
+
+### Retrieval examples
+
 No model, no network:
 
 ```

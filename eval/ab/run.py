@@ -256,6 +256,7 @@ def run_once(task, arm, block_path, rep):
     t0 = time.monotonic()
     budget = task.get("max_cost_usd")
     phase_cost = 0.0
+    cost_reported = False
     fixture = task.get("restart_fixture")
     if fixture:
         if not state or not task.get("scratch"):
@@ -266,8 +267,12 @@ def run_once(task, arm, block_path, rep):
         env.update(TACIT_STORE=str(fixture_store), TACIT_INDEX=str(fixture_store.parent / "index"))
         db_fact = fixture_store / "projects/demo-api/integration-db-port.md"
         imported = fixture_store / "inbox/import@workstation/-home-user-projects-demo-api/integration-db-port.md"
-        contents = imported.read_text().replace("type: unclassified", "type: design_decision")
-        shutil.rmtree(fixture_store / "inbox")
+        fact_type = "history" if fixture == "summary" else "design_decision"
+        contents = imported.read_text().replace("type: unclassified", f"type: {fact_type}").replace(
+            "Integration test setup for demo-api",
+            "The integration database migration validates schema changes against the database port in config/fixture.env",
+        )
+        imported.unlink()
         delayed_fact = contents if fixture == "resume" else None
         if not delayed_fact:
             db_fact.write_text(contents)
@@ -293,6 +298,7 @@ def run_once(task, arm, block_path, rep):
         if remaining <= 0:
             missed = "cell timeout"
             break
+        cost_reported = False
         try:
             proc = subprocess.run(phase, cwd=cwd, capture_output=True, text=True, timeout=remaining, env=env)
         except subprocess.TimeoutExpired:
@@ -313,7 +319,7 @@ def run_once(task, arm, block_path, rep):
             missed = f"phase {i + 1} expected one result, got {len(phase_results)}"
             break
         result = phase_results[0]
-        if result.get("session_id", sid) != sid:
+        if result.get("session_id") != sid:
             missed = f"phase {i + 1} returned a different session"
             break
         spent = result.get("total_cost_usd")
@@ -324,16 +330,20 @@ def run_once(task, arm, block_path, rep):
                 missed = f"phase {i + 1} did not report a valid session cost"
                 break
             phase_cost = spent
+            cost_reported = True
             if budget is not None and spent > budget and not math.isclose(spent, budget, rel_tol=1e-12):
                 missed = f"phase {i + 1} exceeded the cell budget"
                 break
-        if proc.returncode or result.get("is_error") or result.get("subtype", "success") != "success":
+        if proc.returncode or result.get("is_error") or result.get("subtype") != "success":
             missed = f"phase {i + 1} returned {result.get('subtype', 'error')} (exit {proc.returncode})"
             break
     dur = time.monotonic() - t0
     tool_calls, bash_cmds, detours, result = 0, [], 0, {}
     edit_calls = 0
     fixture_edit_ids = set()
+    required_edit_file = task.get("require_edit")
+    if isinstance(required_edit_file, str):
+        required_edit_file = (cwd / required_edit_file).resolve()
     tacit_calls = {}
     markers = task.get("detour_markers", [])
     for line in output:
@@ -347,8 +357,12 @@ def run_once(task, arm, block_path, rep):
                     tool_calls += 1
                     if task.get("scratch") and b.get("name") in ("Edit", "Write"):
                         target = (b.get("input") or {}).get("file_path")
-                        if target and b.get("id") and (cwd / target).resolve().is_relative_to(cwd.resolve()):
-                            fixture_edit_ids.add(b["id"])
+                        if target and b.get("id"):
+                            resolved = (cwd / target).resolve()
+                            if resolved.is_relative_to(cwd.resolve()) and (
+                                not isinstance(required_edit_file, Path) or resolved == required_edit_file
+                            ):
+                                fixture_edit_ids.add(b["id"])
                     if str(b.get("name", "")).startswith("mcp__tacit__"):
                         tacit_calls[b["name"]] = tacit_calls.get(b["name"], 0) + 1
                     if b.get("name") == "Bash":
@@ -387,19 +401,31 @@ def run_once(task, arm, block_path, rep):
             missed = missed or f"no titled line at {moment}"
     if task.get("require_edit") and not edit_calls:
         missed = missed or "no edit on the scratch fixture"
+    # The latest modelUsage counts the entire resumed session, including
+    # compaction and auxiliary model calls that the main turn's usage omits.
+    input_tokens = output_tokens = None
+    model_usage = result.get("modelUsage") if result.get("session_id") == sid else None
+    input_fields = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens")
+    if isinstance(model_usage, dict) and model_usage and all(
+        isinstance(row, dict) and all(type(row.get(key)) is int and row[key] >= 0 for key in (*input_fields, "outputTokens"))
+        for row in model_usage.values()
+    ):
+        input_tokens = sum(row[key] for row in model_usage.values() for key in input_fields)
+        output_tokens = sum(row["outputTokens"] for row in model_usage.values())
+    elif len(phases) > 1:
+        missed = missed or "missing whole-session model usage"
+    else:
+        usage = result.get("usage") or {}
+        if isinstance(usage.get("input_tokens"), int):
+            input_tokens = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            output_tokens = usage.get("output_tokens")
     if missed:
         ok = False
-    usage = {}
-    for phase_result in results:
-        for name, value in (phase_result.get("usage") or {}).items():
-            if isinstance(value, (float, int)):
-                usage[name] = usage.get(name, 0) + value
     return {
         "task": task["id"], "arm": arm, "rep": rep, "ok": ok,
         "tool_calls": tool_calls, "edit_calls": edit_calls, "bash_calls": len(bash_cmds), "detours": detours + cmd_detours,
-        "turns": sum(v.get("num_turns") or 0 for v in results), "subtype": result.get("subtype"), "cost": phase_cost,
-        "in_tokens": (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0),
-        "out_tokens": usage.get("output_tokens"), "seconds": round(dur, 1),
+        "turns": sum(v.get("num_turns") or 0 for v in results), "subtype": result.get("subtype"), "cost": phase_cost if cost_reported else None,
+        "in_tokens": input_tokens, "out_tokens": output_tokens, "seconds": round(dur, 1),
         "exit": last_exit if not missed else last_exit or 1, "answer": answer[:600], "bash": bash_cmds[:20], "stderr": (last_stderr or missed)[-400:],
         "tacit_calls": tacit_calls, "delivery": delivery, "phase_error": missed or None,
     }
@@ -422,12 +448,14 @@ def main():
     if args.tasks:
         want = set(args.tasks.split(","))
         tasks = [t for t in tasks if t["id"] in want]
+    arms = args.arms.split(",")
+    if any(t.get("restart_fixture") for t in tasks) and any(not a.startswith("hooks:") for a in arms):
+        ap.error("Restart fixtures require hook arms. See the per-moment commands in eval/README.md.")
     SCRATCH.mkdir(parents=True, exist_ok=True)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%S")
     out = open(out_dir / f"{stamp}.jsonl", "a")
-    arms = args.arms.split(",")
     jobs = []
     for task in tasks:
         for arm in arms:
@@ -452,7 +480,8 @@ def main():
             rows.append(r)
             out.write(json.dumps(r) + "\n")
             out.flush()
-            print(f"{r['task']:4s} {r['arm']:8s} rep{r['rep']} ok={r['ok']} tools={r['tool_calls']:2d} detours={r['detours']} cost=${(r['cost'] or 0):.2f} in={r['in_tokens']} out={r['out_tokens']} {r['seconds']}s", flush=True)
+            cost = f"${r['cost']:.2f}" if r['cost'] is not None else "unknown"
+            print(f"{r['task']:4s} {r['arm']:8s} rep{r['rep']} ok={r['ok']} tools={r['tool_calls']:2d} detours={r['detours']} cost={cost} in={r['in_tokens']} out={r['out_tokens']} {r['seconds']}s", flush=True)
     summarize(rows)
 
 
@@ -463,13 +492,15 @@ def summarize(rows):
     for r in rows:
         by.setdefault((r["task"], r["arm"]), []).append(r)
     for (t, a), rs in sorted(by.items()):
-        med = lambda k: statistics.median([x[k] or 0 for x in rs])
+        med = lambda k: statistics.median([x[k] for x in rs]) if all(x.get(k) is not None for x in rs) else float("nan")
         oks = sum(1 for x in rs if x["ok"])
         print(f"{t:5s} {a:6s} {oks:>2d}/{len(rs):<1d} {med('tool_calls'):6.0f} {med('detours'):6.0f} {med('cost'):6.2f} {med('in_tokens'):8.0f} {med('out_tokens'):7.0f}")
     for a in sorted({r["arm"] for r in rows}):
         rs = [r for r in rows if r["arm"] == a]
         if rs:
-            print(f"{a}: tasks ok {sum(1 for r in rs if r['ok'])}/{len(rs)}, detours {sum(r['detours'] for r in rs)}, tools {sum(r['tool_calls'] for r in rs)}, cost ${sum(r['cost'] or 0 for r in rs):.2f}")
+            costs = [r['cost'] for r in rs]
+            total = f"${sum(costs):.2f}" if None not in costs else "unknown"
+            print(f"{a}: tasks ok {sum(1 for r in rs if r['ok'])}/{len(rs)}, detours {sum(r['detours'] for r in rs)}, tools {sum(r['tool_calls'] for r in rs)}, cost {total}")
 
 
 if __name__ == "__main__":
