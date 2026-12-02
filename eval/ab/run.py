@@ -257,6 +257,7 @@ def run_once(task, arm, block_path, rep):
     budget = task.get("max_cost_usd")
     phase_cost = 0.0
     cost_reported = False
+    final_receipt = {}
     fixture = task.get("restart_fixture")
     if fixture:
         if not state or not task.get("scratch"):
@@ -299,6 +300,7 @@ def run_once(task, arm, block_path, rep):
             missed = "cell timeout"
             break
         cost_reported = False
+        final_receipt = {}
         try:
             proc = subprocess.run(phase, cwd=cwd, capture_output=True, text=True, timeout=remaining, env=env)
         except subprocess.TimeoutExpired:
@@ -322,6 +324,7 @@ def run_once(task, arm, block_path, rep):
         if result.get("session_id") != sid:
             missed = f"phase {i + 1} returned a different session"
             break
+        final_receipt = result
         spent = result.get("total_cost_usd")
         if spent is not None or budget is not None:
             # Claude Code >=2.1.277 restores cumulative session spend on resume.
@@ -404,7 +407,7 @@ def run_once(task, arm, block_path, rep):
     # The latest modelUsage counts the entire resumed session, including
     # compaction and auxiliary model calls that the main turn's usage omits.
     input_tokens = output_tokens = None
-    model_usage = result.get("modelUsage") if result.get("session_id") == sid else None
+    model_usage = final_receipt.get("modelUsage")
     input_fields = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens")
     if isinstance(model_usage, dict) and model_usage and all(
         isinstance(row, dict) and all(type(row.get(key)) is int and row[key] >= 0 for key in (*input_fields, "outputTokens"))
@@ -415,7 +418,7 @@ def run_once(task, arm, block_path, rep):
     elif len(phases) > 1:
         missed = missed or "missing whole-session model usage"
     else:
-        usage = result.get("usage") or {}
+        usage = final_receipt.get("usage") or {}
         if isinstance(usage.get("input_tokens"), int):
             input_tokens = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
             output_tokens = usage.get("output_tokens")
