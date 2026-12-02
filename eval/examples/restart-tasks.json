@@ -1,0 +1,90 @@
+[
+  {
+    "id": "resume-schema",
+    "prompt": "Read fixture.txt and identify the schema field.",
+    "resume_prompts": [
+      "Read config/fixture.env, confirm its database port from the applicable repository fact, and update DB_PORT. Report the port and schema field."
+    ],
+    "files": {
+      "fixture.txt": "The schema field is run_id.\n",
+      "config/fixture.env": "DB_PORT=5432\n"
+    },
+    "success": "(?is)(?=.*55432)(?=.*run_id)",
+    "allowed_tools": [
+      "Read",
+      "Edit",
+      "Write"
+    ],
+    "require_edit": true,
+    "post_check": "grep -Fxq 'DB_PORT=55432' config/fixture.env",
+    "require_moments": [
+      "resume"
+    ],
+    "scratch": true,
+    "repo": "demo-api",
+    "setup": [
+      "git init -q -b main",
+      "git remote add origin https://example.invalid/fixtures/demo-api.git"
+    ],
+    "max_turns": 5,
+    "max_cost_usd": 1,
+    "timeout": 240,
+    "restart_fixture": "resume"
+  },
+  {
+    "id": "compact-schema",
+    "prompt": "Read fixture.txt. Identify the schema field and the integration database setup that will be needed next.",
+    "resume_prompts": [
+      "/compact",
+      "Report the repository’s integration database port and the schema field from fixture.txt."
+    ],
+    "files": {
+      "fixture.txt": "The schema field is run_id.\n"
+    },
+    "success": "(?is)(?=.*55432)(?=.*run_id)",
+    "allowed_tools": [
+      "Read"
+    ],
+    "require_moments": [
+      "compact"
+    ],
+    "scratch": true,
+    "repo": "demo-api",
+    "setup": [
+      "git init -q -b main",
+      "git remote add origin https://example.invalid/fixtures/demo-api.git"
+    ],
+    "max_turns": 5,
+    "max_cost_usd": 1,
+    "timeout": 240,
+    "restart_fixture": "compact"
+  },
+  {
+    "id": "summary-schema",
+    "prompt": "Read fixture.txt. Track the steps for updating the integration database, service port and schema validation after compaction.",
+    "resume_prompts": [
+      "/compact",
+      "Report the applicable database port and schema field from the fixture."
+    ],
+    "files": {
+      "fixture.txt": "The schema field is run_id.\n"
+    },
+    "success": "(?is)(?=.*55432)(?=.*run_id)",
+    "allowed_tools": [
+      "Read"
+    ],
+    "require_moments": [
+      "summary"
+    ],
+    "scratch": true,
+    "repo": "demo-api",
+    "setup": [
+      "git init -q -b main",
+      "git remote add origin https://example.invalid/fixtures/demo-api.git"
+    ],
+    "max_turns": 5,
+    "max_cost_usd": 1,
+    "timeout": 240,
+    "restart_fixture": "summary"
+  }
+]

@@ -34,6 +34,7 @@ TACIT_HOST as in delivery.py; TACIT_AB_MODEL picks the working model (opus).
 """
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -156,7 +157,7 @@ STAMP = time.strftime("%Y%m%dT%H%M%S")
 
 # What a hook arm's processes inherit: the session's own basics and the
 # model route, nothing else (no TACIT_* setting, no plugin or mod dirs).
-ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"}
+ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "SHELL", "TMPDIR", "SSH_AUTH_SOCK", "CLAUDE_CONFIG_DIR"}
 ENV_KEEP_PREFIX = ("LC_", "ANTHROPIC_", "AWS_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_")
 
 
@@ -255,7 +256,30 @@ def run_once(task, arm, block_path, rep):
     t0 = time.monotonic()
     budget = task.get("max_cost_usd")
     phase_cost = 0.0
+    fixture = task.get("restart_fixture")
+    if fixture:
+        if not state or not task.get("scratch"):
+            raise ValueError("restart_fixture requires a hook arm and scratch task")
+        fixture_store = state / "fixtures" / sid / "store"
+        shutil.copytree(ROOT / "eval/examples/store", fixture_store)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(fixture_store)], check=True)
+        env.update(TACIT_STORE=str(fixture_store), TACIT_INDEX=str(fixture_store.parent / "index"))
+        db_fact = fixture_store / "projects/demo-api/integration-db-port.md"
+        imported = fixture_store / "inbox/import@workstation/-home-user-projects-demo-api/integration-db-port.md"
+        contents = imported.read_text().replace("type: unclassified", "type: design_decision")
+        shutil.rmtree(fixture_store / "inbox")
+        delayed_fact = contents if fixture == "resume" else None
+        if not delayed_fact:
+            db_fact.write_text(contents)
+        def index_fixture():
+            subprocess.run(["git", "-C", str(fixture_store), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(fixture_store), "commit", "-qm", "Prepare synthetic restart facts"], check=True)
+            subprocess.run([binary, "hook", "index"], cwd=cwd, input="", text=True, env=env, check=True)
+        index_fixture()
     for i, prompt in enumerate(phases):
+        if i == 1 and fixture and delayed_fact:
+            db_fact.write_text(delayed_fact)
+            index_fixture()
         phase = list(cmd)
         phase[2] = prompt
         if budget is not None:
@@ -277,20 +301,39 @@ def run_once(task, arm, block_path, rep):
         last_exit, last_stderr = proc.returncode, proc.stderr
         phase_lines = proc.stdout.splitlines()
         output.extend(phase_lines)
-        if budget is not None:
-            for line in phase_lines:
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if event.get("type") == "result":
-                    phase_cost += event.get("total_cost_usd") or 0
-        if proc.returncode:
-            missed = f"phase {i + 1} exited {proc.returncode}"
+        phase_results = []
+        for line in phase_lines:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                phase_results.append(event)
+        if len(phase_results) != 1:
+            missed = f"phase {i + 1} expected one result, got {len(phase_results)}"
+            break
+        result = phase_results[0]
+        if result.get("session_id", sid) != sid:
+            missed = f"phase {i + 1} returned a different session"
+            break
+        spent = result.get("total_cost_usd")
+        if spent is not None or budget is not None:
+            # Claude Code >=2.1.277 restores cumulative session spend on resume.
+            # --max-budget-usd applies only to the current invocation.
+            if type(spent) not in (int, float) or not math.isfinite(spent) or spent < phase_cost:
+                missed = f"phase {i + 1} did not report a valid session cost"
+                break
+            phase_cost = spent
+            if budget is not None and spent > budget and not math.isclose(spent, budget, rel_tol=1e-12):
+                missed = f"phase {i + 1} exceeded the cell budget"
+                break
+        if proc.returncode or result.get("is_error") or result.get("subtype", "success") != "success":
+            missed = f"phase {i + 1} returned {result.get('subtype', 'error')} (exit {proc.returncode})"
             break
     dur = time.monotonic() - t0
     tool_calls, bash_cmds, detours, result = 0, [], 0, {}
     edit_calls = 0
+    fixture_edit_ids = set()
     tacit_calls = {}
     markers = task.get("detour_markers", [])
     for line in output:
@@ -302,8 +345,10 @@ def run_once(task, arm, block_path, rep):
             for b in ev.get("message", {}).get("content", []):
                 if b.get("type") == "tool_use":
                     tool_calls += 1
-                    if b.get("name") in ("Edit", "Write"):
-                        edit_calls += 1
+                    if task.get("scratch") and b.get("name") in ("Edit", "Write"):
+                        target = (b.get("input") or {}).get("file_path")
+                        if target and b.get("id") and (cwd / target).resolve().is_relative_to(cwd.resolve()):
+                            fixture_edit_ids.add(b["id"])
                     if str(b.get("name", "")).startswith("mcp__tacit__"):
                         tacit_calls[b["name"]] = tacit_calls.get(b["name"], 0) + 1
                     if b.get("name") == "Bash":
@@ -311,6 +356,11 @@ def run_once(task, arm, block_path, rep):
         elif ev.get("type") == "user":
             for b in ev.get("message", {}).get("content", []) or []:
                 if b.get("type") == "tool_result":
+                    call_id = b.get("tool_use_id")
+                    if call_id in fixture_edit_ids:
+                        fixture_edit_ids.remove(call_id)
+                        if not b.get("is_error"):
+                            edit_calls += 1
                     txt = b.get("content")
                     if isinstance(txt, list):
                         txt = " ".join(x.get("text", "") for x in txt if isinstance(x, dict))
@@ -347,7 +397,7 @@ def run_once(task, arm, block_path, rep):
     return {
         "task": task["id"], "arm": arm, "rep": rep, "ok": ok,
         "tool_calls": tool_calls, "edit_calls": edit_calls, "bash_calls": len(bash_cmds), "detours": detours + cmd_detours,
-        "turns": sum(v.get("num_turns") or 0 for v in results), "subtype": result.get("subtype"), "cost": sum(v.get("total_cost_usd") or 0 for v in results),
+        "turns": sum(v.get("num_turns") or 0 for v in results), "subtype": result.get("subtype"), "cost": phase_cost,
         "in_tokens": (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0),
         "out_tokens": usage.get("output_tokens"), "seconds": round(dur, 1),
         "exit": last_exit if not missed else last_exit or 1, "answer": answer[:600], "bash": bash_cmds[:20], "stderr": (last_stderr or missed)[-400:],
