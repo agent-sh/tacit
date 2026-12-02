@@ -86,11 +86,20 @@ func restartBlock(ctx context.Context, ix *search.Index, s *store.Store, in hook
 	return onResume(ctx, ix, s, in, sit, start, mcp)
 }
 
+// A/B runs can exercise one restart block at a time. Installed hooks keep their
+// measured format until a live comparison for this particular block qualifies.
+func restartText(moment string, hits []search.Hit, title, note string) string {
+	if os.Getenv("TACIT_AB") == "1" && os.Getenv("TACIT_AB_RESTART_TITLES") == moment {
+		return hookBlock(hits, title, note)
+	}
+	return search.Block(hits, title)
+}
+
 // afterCompaction: the compaction's summary is all the session has of what
 // it was given, and it keeps a minority of the facts, fewer still of the
 // owner's rules (eval/VALUE.md, "After a compaction"). The block is the start
 // block again, from the store as it is now, then the facts the summary's own
-// words select (summaryStep). A fact given before may come again; one
+// words select (summaryBlock). A fact given before may come again; one
 // retired, replaced or held back since is in no query.
 //
 // Claude Code runs the SessionStart hooks of a compaction before it writes
@@ -120,12 +129,12 @@ func afterCompaction(ctx context.Context, ix *search.Index, in hookInput, sit se
 	title := startTitleWhen(sit, mcp, ", again after the compaction")
 	if summary == "" {
 		logChose(start, "again")
+		out := restartText("compact", start, title, startTitlesNote)
 		endLog(start)
 		remember(in.SessionID, start)
 		if size >= 0 {
 			savePending(in.SessionID, pending{Offset: size, Given: given})
 		}
-		out := search.Block(start, title)
 		if out != "" {
 			out += startTreeLine(ctx, ix, sit, len(start), mcp)
 		}
@@ -151,16 +160,16 @@ func afterCompaction(ctx context.Context, ix *search.Index, in hookInput, sit se
 		again = append(again, h)
 	}
 	logChose(again, "again")
+	out := restartText("compact", again, title, startTitlesNote)
 	endLog(again)
 	rememberNames(in.SessionID, factNames(held))
 	remember(in.SessionID, again)
-	pulled := summaryStep(ctx, ix, in, sit, recs, summary)
-	out := search.Block(again, title)
-	if len(pulled) > 0 {
+	pulled := summaryBlock(ctx, ix, in, sit, recs, summary)
+	if pulled != "" {
 		if out == "" {
 			out = title + "\n"
 		}
-		out += search.Block(pulled, summaryTitle)
+		out += pulled
 	}
 	if out != "" {
 		out += startTreeLine(ctx, ix, sit, len(again), mcp)
@@ -170,16 +179,16 @@ func afterCompaction(ctx context.Context, ix *search.Index, in hookInput, sit se
 
 const summaryTitle = "# tacit: facts matching the compaction's summary"
 
-// summaryStep is the facts the summary's words select, which the session
+// summaryBlock is the facts the summary's words select, which the session
 // has not got: the prompt hook's selection, local only, never the utility
 // provider's (a summary holds far more of the session than a prompt), with
 // the summary's query (summaryQuery) as the request and the scopes a request
 // reaches (withPromptScopes: the topics the summary names, the session's
 // orgs). They join the delivered set.
-func summaryStep(ctx context.Context, ix *search.Index, in hookInput, sit search.Situation, recs map[string]*record.Record, summary string) []search.Hit {
+func summaryBlock(ctx context.Context, ix *search.Index, in hookInput, sit search.Situation, recs map[string]*record.Record, summary string) string {
 	q := summaryQuery(ctx, ix, summary)
 	if !promptWorthy(q) {
-		return nil
+		return ""
 	}
 	sit = withPromptScopes(sit, recs, summary)
 	seen := delivered(in.SessionID)
@@ -187,7 +196,7 @@ func summaryStep(ctx context.Context, ix *search.Index, in hookInput, sit search
 	hits, err := promptHitsWith(ctx, ix, sit, q, seen, true)
 	if err != nil {
 		endLog(nil)
-		return nil
+		return ""
 	}
 	var out []search.Hit
 	kept := withoutClaims(hits)
@@ -199,9 +208,10 @@ func summaryStep(ctx context.Context, ix *search.Index, in hookInput, sit search
 		}
 	}
 	logDropped(kept, out, "seen") // a second file of a name already given
+	text := restartText("summary", out, summaryTitle, titlesNote)
 	endLog(out)
 	remember(in.SessionID, out)
-	return out
+	return text
 }
 
 // pending is what the start after a compaction leaves for the next prompt
@@ -297,7 +307,7 @@ func pendingSummary(ctx context.Context, ix *search.Index, in hookInput, sit sea
 	if !heldDone {
 		_ = rememberHeld(ctx, ix, in, summaryOf(summary), p.Given)
 	}
-	return search.Block(summaryStep(ctx, ix, in, sit, recs, summary), summaryTitle)
+	return summaryBlock(ctx, ix, in, sit, recs, summary)
 }
 
 // heldMarked reports a marker made for this record: it holds the record's
@@ -453,9 +463,10 @@ func onResume(ctx context.Context, ix *search.Index, s *store.Store, in hookInpu
 	given := delivered(in.SessionID)
 	if len(given) == 0 {
 		logChose(start, "start")
+		text := restartText("resume", start, startTitle(sit, mcp), startTitlesNote)
 		endLog(start)
 		remember(in.SessionID, start)
-		return search.Block(start, startTitle(sit, mcp)) + startTreeLine(ctx, ix, sit, len(start), mcp)
+		return text + startTreeLine(ctx, ix, sit, len(start), mcp)
 	}
 	var fresh []search.Hit
 	for _, h := range start {
@@ -466,9 +477,9 @@ func onResume(ctx context.Context, ix *search.Index, s *store.Store, in hookInpu
 		}
 	}
 	logChose(fresh, "resume")
+	out := restartText("resume", fresh, "# tacit: new for "+repoTitle(sit)+" on "+sit.Host+" since this session was given its facts ("+openDetail(mcp)+")", startTitlesNote)
 	endLog(fresh)
 	remember(in.SessionID, fresh)
-	out := search.Block(fresh, "# tacit: new for "+repoTitle(sit)+" on "+sit.Host+" since this session was given its facts ("+openDetail(mcp)+")")
 	if lines, gone := withdrawnLines(ctx, ix, s, factNames(given)); len(lines) > 0 {
 		out += "# tacit: no longer holds, given to this session earlier (" + openDetail(mcp) + ")\n" + strings.Join(lines, "\n") + "\n"
 		unremember(in.SessionID, gone) // said once: the next resume does not say it again

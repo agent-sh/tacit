@@ -116,8 +116,7 @@ def hook_arm(arm):
 
 
 def hook_settings(binary):
-    """The start, prompt and push hooks `tacit install claude` writes, for
-    this binary (PreCompact left out: a headless run does not compact)."""
+    """Install the delivery hooks. Eval sessions do not run the dreamer or Stop hook."""
     def cmd(*a):
         return {"type": "command", "command": " ".join(shlex.quote(x) for x in [binary, *a]), "timeout": 15}
     return {"hooks": {
@@ -129,7 +128,7 @@ def hook_settings(binary):
 
 def delivery_counts(state, sid):
     """What the arm's hooks delivered to session sid, from its delivery log."""
-    out = {"lines": 0, "titles": 0, "opened": 0}
+    out = {"lines": 0, "titles": 0, "opened": 0, "moments": {}}
     for f in sorted(Path(state, "delivery").glob("*.jsonl")) if state else []:
         for line in f.read_text().splitlines():
             try:
@@ -138,8 +137,12 @@ def delivery_counts(state, sid):
                 continue
             if e.get("session") != sid:
                 continue
+            moment = out["moments"].setdefault(e.get("hook", "unknown"), {"calls": 0, "shown": 0, "titles": 0})
+            moment["calls"] += 1
             for c in e.get("cands") or []:
                 if c.get("delivered"):
+                    moment["shown"] += 1
+                    moment["titles"] += c.get("form") == "title"
                     out["lines"] += 1
                     out["titles"] += c.get("form") == "title"
             if e.get("hook") == "nav" and (e.get("nav") or {}).get("tool") == "fact":
@@ -207,7 +210,13 @@ def run_once(task, arm, block_path, rep):
         "--max-turns", str(task.get("max_turns", 25)),
     ]
     if task["allowed_tools"]:
-        cmd += ["--allowedTools", *task["allowed_tools"], "--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent"]
+        denied = ["NotebookEdit", "WebFetch", "WebSearch", "Agent"]
+        for tool in ("Edit", "Write"):
+            if tool in task["allowed_tools"] and not task.get("scratch"):
+                raise ValueError(f"{tool} requires a scratch fixture")
+            if tool not in task["allowed_tools"]:
+                denied.append(tool)
+        cmd += ["--allowedTools", *task["allowed_tools"], "--disallowedTools", *denied]
     else:
         cmd += ["--tools", ""]  # decision tasks: one turn, no tools
     # `live`: no injected block; whatever hooks are installed in the user's
@@ -236,21 +245,55 @@ def run_once(task, arm, block_path, rep):
         path = SCRATCH / f"{task['id']}-{arm}.md"
         settings = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"cat {path}"}]}]}}
         cmd += ["--settings", json.dumps(settings)]
-    t0 = time.time()
-    try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=task.get("timeout", 900), env=env)
-    except subprocess.TimeoutExpired as e:
-        # A hung run is a failed cell, not a failed experiment.
-        class P:
-            stdout = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-            stderr = "timeout"
-            returncode = -1
-        proc = P()
-    dur = time.time() - t0
+    # Resumes use the original working directory, settings and ID. A compaction
+    # is requested by the client itself, and counts only if the real hook ran.
+    phases = [task["prompt"], *task.get("resume_prompts", [])]
+    results = []
+    missed = ""
+    last_exit, last_stderr = -1, ""
+    output = []
+    t0 = time.monotonic()
+    budget = task.get("max_cost_usd")
+    phase_cost = 0.0
+    for i, prompt in enumerate(phases):
+        phase = list(cmd)
+        phase[2] = prompt
+        if budget is not None:
+            if budget <= phase_cost:
+                missed = "cell budget exhausted"
+                break
+            phase += ["--max-budget-usd", str(budget - phase_cost)]
+        if i:
+            phase[phase.index("--session-id")] = "--resume"
+        remaining = task.get("timeout", 900) - (time.monotonic() - t0)
+        if remaining <= 0:
+            missed = "cell timeout"
+            break
+        try:
+            proc = subprocess.run(phase, cwd=cwd, capture_output=True, text=True, timeout=remaining, env=env)
+        except subprocess.TimeoutExpired:
+            missed = f"phase {i + 1} timed out"
+            break
+        last_exit, last_stderr = proc.returncode, proc.stderr
+        phase_lines = proc.stdout.splitlines()
+        output.extend(phase_lines)
+        if budget is not None:
+            for line in phase_lines:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if event.get("type") == "result":
+                    phase_cost += event.get("total_cost_usd") or 0
+        if proc.returncode:
+            missed = f"phase {i + 1} exited {proc.returncode}"
+            break
+    dur = time.monotonic() - t0
     tool_calls, bash_cmds, detours, result = 0, [], 0, {}
+    edit_calls = 0
     tacit_calls = {}
     markers = task.get("detour_markers", [])
-    for line in proc.stdout.splitlines():
+    for line in output:
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
@@ -259,6 +302,8 @@ def run_once(task, arm, block_path, rep):
             for b in ev.get("message", {}).get("content", []):
                 if b.get("type") == "tool_use":
                     tool_calls += 1
+                    if b.get("name") in ("Edit", "Write"):
+                        edit_calls += 1
                     if str(b.get("name", "")).startswith("mcp__tacit__"):
                         tacit_calls[b["name"]] = tacit_calls.get(b["name"], 0) + 1
                     if b.get("name") == "Bash":
@@ -273,6 +318,7 @@ def run_once(task, arm, block_path, rep):
                     detours += sum(1 for m in markers if re.search(m, txt))
         elif ev.get("type") == "result":
             result = ev
+            results.append(ev)
     cmd_detours = sum(1 for c in bash_cmds for m in task.get("command_markers", []) if re.search(m, c))
     answer = result.get("result") or ""
     ok = bool(re.search(task["success"], answer, re.I | re.S)) if task.get("success") else None
@@ -280,15 +326,32 @@ def run_once(task, arm, block_path, rep):
         ok = ok and subprocess.run(task["post_check"], shell=True, cwd=cwd).returncode == 0
     if task.get("teardown"):
         subprocess.run(task["teardown"], shell=True, cwd=cwd, capture_output=True)
-    usage = result.get("usage") or {}
+    if len(results) != len(phases):
+        missed = missed or "missing phase result"
+    delivery = delivery_counts(state, sid) if state else None
+    for moment in task.get("require_moments", []):
+        observed = (delivery or {}).get("moments", {}).get(moment, {})
+        if not observed.get("calls") or not observed.get("shown"):
+            missed = missed or f"no delivered line at {moment}"
+        elif (hook_env or {}).get("TACIT_AB_RESTART_TITLES") == moment and not observed["titles"]:
+            missed = missed or f"no titled line at {moment}"
+    if task.get("require_edit") and not edit_calls:
+        missed = missed or "no edit on the scratch fixture"
+    if missed:
+        ok = False
+    usage = {}
+    for phase_result in results:
+        for name, value in (phase_result.get("usage") or {}).items():
+            if isinstance(value, (float, int)):
+                usage[name] = usage.get(name, 0) + value
     return {
         "task": task["id"], "arm": arm, "rep": rep, "ok": ok,
-        "tool_calls": tool_calls, "bash_calls": len(bash_cmds), "detours": detours + cmd_detours,
-        "turns": result.get("num_turns"), "subtype": result.get("subtype"), "cost": result.get("total_cost_usd"),
+        "tool_calls": tool_calls, "edit_calls": edit_calls, "bash_calls": len(bash_cmds), "detours": detours + cmd_detours,
+        "turns": sum(v.get("num_turns") or 0 for v in results), "subtype": result.get("subtype"), "cost": sum(v.get("total_cost_usd") or 0 for v in results),
         "in_tokens": (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0),
         "out_tokens": usage.get("output_tokens"), "seconds": round(dur, 1),
-        "exit": proc.returncode, "answer": answer[:600], "bash": bash_cmds[:20], "stderr": proc.stderr[-400:],
-        "tacit_calls": tacit_calls, "delivery": delivery_counts(state, sid) if state else None,
+        "exit": last_exit if not missed else last_exit or 1, "answer": answer[:600], "bash": bash_cmds[:20], "stderr": (last_stderr or missed)[-400:],
+        "tacit_calls": tacit_calls, "delivery": delivery, "phase_error": missed or None,
     }
 
 
