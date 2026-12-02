@@ -303,7 +303,14 @@ def run_once(task, arm, block_path, rep):
         final_receipt = {}
         try:
             proc = subprocess.run(phase, cwd=cwd, capture_output=True, text=True, timeout=remaining, env=env)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            stdout, stderr = exc.stdout or "", exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode(errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors="replace")
+            output.extend(stdout.splitlines())
+            last_exit, last_stderr = 124, stderr
             missed = f"phase {i + 1} timed out"
             break
         last_exit, last_stderr = proc.returncode, proc.stderr

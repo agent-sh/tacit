@@ -68,14 +68,17 @@ def main():
             t = tasks.get(r["task"])
             if not t or not t.get("decision"):
                 continue
-            v, c = judge(truth[t["truth"]]["fact"], t["prompt"], r.get("answer", ""))
+            if r.get("phase_error"):
+                v, c = "ineligible", 0
+            else:
+                v, c = judge(truth[t["truth"]]["fact"], t["prompt"], r.get("answer", ""))
             cost += c
             r["judge"] = v
             out.write(json.dumps(r, ensure_ascii=False) + "\n")
-            tally.setdefault(r["arm"], {"yes": 0, "partial": 0, "no": 0})[v] += 1
+            tally.setdefault(r["arm"], {"yes": 0, "partial": 0, "no": 0, "ineligible": 0})[v] += 1
         print(f"{f}: judge cost ${cost:.2f}")
         for arm, t in sorted(tally.items()):
-            print(f"  {arm:8s} yes {t['yes']:2d}  partial {t['partial']:2d}  no {t['no']:2d}")
+            print(f"  {arm:8s} yes {t['yes']:2d}  partial {t['partial']:2d}  no {t['no']:2d}  ineligible {t['ineligible']:2d}")
 
 
 if __name__ == "__main__":
