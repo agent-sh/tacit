@@ -137,5 +137,8 @@ func hermesFailure(event map[string]any) error {
 			said = text[i:]
 		}
 	}
+	if strings.Contains(said, "Provider has been unresponsive") {
+		return ProviderFailure(504, "", said)
+	}
 	return eventFailure(event, said)
 }

@@ -96,6 +96,9 @@ func TestHermesFailureReadsTheProviderNotTheAnswer(t *testing.T) {
 	if got := kind(`{"type":"result","exit_code":1,"text":"returns status 400. Provider said: HTTP 429: slow down"}`); got != "capacity" {
 		t.Fatal(got)
 	}
+	if got := kind(`{"type":"result","exit_code":1,"text":"Provider said: Provider has been unresponsive (no response received)"}`); got != "unavailable" {
+		t.Fatal(got)
+	}
 	if got := kind(`{"type":"result","exit_code":1,"text":"","error":"credentials or agent init failed"}`); got != "authentication" {
 		t.Fatal(got)
 	}
@@ -111,6 +114,11 @@ func TestOnlyAUsedUpPlanIsSkipped(t *testing.T) {
 			t.Fatalf("%q marked the plan used up", throttle)
 		}
 	}
+	NoteFailure(b, ProviderFailure(429, "", "daily quota exceeded; retry after 86400 seconds"))
+	if !UsedUp(b) {
+		t.Fatal("a day-long limit was taken for a throttle")
+	}
+	usedUp.Clear()
 	NoteFailure(a, ProviderFailure(429, "", "monthly limit exhausted; resets at 2031-01-01 00:00"))
 	if !UsedUp(a) || UsedUp(b) {
 		t.Fatal("the mark must hold for that route alone")

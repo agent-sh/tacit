@@ -26,7 +26,7 @@ func TestVerifyBatchWalksTheChain(t *testing.T) {
 	if err != nil || strings.Join(tried, " ") != "chain-a chain-b chain-c" || cost != 1.0 || !strings.Contains(label, "chain-c") {
 		t.Fatalf("tried=%v cost=%v label=%q err=%v", tried, cost, label, err)
 	}
-	if r.fellBack != 1 || !strings.Contains(r.modelSummary(), "fell back to chain-c") {
+	if r.fellBack != 1 || !strings.Contains(r.modelSummary(), "fell back, the last to chain-c") {
 		t.Fatalf("summary %q", r.modelSummary())
 	}
 }

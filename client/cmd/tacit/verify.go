@@ -831,7 +831,11 @@ func (r *verifyRun) modelSummary() string {
 		s = ", by model: " + strings.Join(parts, ", ")
 	}
 	if r.fellBack > 0 {
-		s += fmt.Sprintf("; %d batch(es) fell back to %s", r.fellBack, r.fellBackTo)
+		last := r.fellBackTo
+		if last == "" {
+			last = "the default model"
+		}
+		s += fmt.Sprintf("; %d batch(es) fell back, the last to %s", r.fellBack, last)
 	}
 	return s
 }
