@@ -474,7 +474,7 @@ type verifyRun struct {
 	fallback             string         // a batch the model has no capacity for runs once more on this one; empty: no fallback
 	byModel              map[string]int // verdicts settled or asked, per model that produced them
 	fellBack             int            // batches that ran on a fallback
-	fellBackTo           string         // the model of the last of them
+	fellBackTo           string         // the route of the last of them
 	max, per             int
 	budget               float64
 	dry                  bool
@@ -807,7 +807,7 @@ func (r *verifyRun) callBatch(ctx context.Context, call verifierRunner, prompt s
 	}
 	if used > 0 {
 		r.fellBack++
-		r.fellBackTo = steps[used].model
+		r.fellBackTo = label(steps[used].model, steps[used].route)
 	}
 	return vs, label(steps[used].model, steps[used].route), cost, timedOut, err
 }
