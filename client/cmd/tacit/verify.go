@@ -473,7 +473,8 @@ type verifyRun struct {
 	model                string
 	fallback             string         // a batch the model has no capacity for runs once more on this one; empty: no fallback
 	byModel              map[string]int // verdicts settled or asked, per model that produced them
-	fellBack             int            // batches that ran on the fallback
+	fellBack             int            // batches that ran on a fallback
+	fellBackTo           string         // the model of the last of them
 	max, per             int
 	budget               float64
 	dry                  bool
@@ -750,6 +751,9 @@ func (r *verifyRun) callBatch(ctx context.Context, call verifierRunner, prompt s
 		bctx, cancel := context.WithTimeout(attemptCtx, timeout)
 		defer cancel()
 		vs, raw, c, err := call(bctx, model, prompt, r.cwd, r.budget)
+		if route != nil {
+			modelrun.NoteFailure(*route, err)
+		}
 		r.saveRaw(raw)
 		return vs, c, errors.Is(bctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil, err
 	}
@@ -759,21 +763,53 @@ func (r *verifyRun) callBatch(ctx context.Context, call verifierRunner, prompt s
 		}
 		return model
 	}
-	vs, c, timedOut, err := one(r.model, r.route, false)
-	var ce *capacityError
-	eligible := errors.As(err, &ce) || (r.route != nil && (modelrun.CanFallback(err) || timedOut))
-	noFallback := r.fallbackRoute == nil && r.fallback == ""
-	same := r.fallbackRoute == nil && r.fallback == r.model
-	if r.route != nil && r.fallbackRoute != nil {
-		same = *r.route == *r.fallbackRoute
+	// The routes in the order they are tried.
+	type step struct {
+		model string
+		route *modelrun.Route
 	}
-	if err == nil || noFallback || same || !eligible || ctx.Err() != nil {
-		return vs, label(r.model, r.route), c, timedOut, err
+	steps := []step{{r.model, r.route}}
+	switch {
+	case r.fallbackRoute != nil:
+		for next := r.fallbackRoute; next != nil; next = next.Fallback {
+			if last := steps[len(steps)-1].route; last == nil || !last.Same(*next) {
+				steps = append(steps, step{next.Model, next})
+			}
+		}
+	case r.fallback != "" && r.fallback != r.model:
+		steps = append(steps, step{r.fallback, nil})
 	}
-	fmt.Fprintf(os.Stderr, "verify: %v; this batch runs again on %s\n", err, label(r.fallback, r.fallbackRoute))
-	r.fellBack++
-	vs, c2, timedOut, err := one(r.fallback, r.fallbackRoute, true)
-	return vs, label(r.fallback, r.fallbackRoute), c + c2, timedOut, err
+	var (
+		vs       []verifyVerdict
+		cost     float64
+		timedOut bool
+		used     = -1
+		ce       *capacityError
+	)
+	for i, next := range steps {
+		if used >= 0 {
+			retry := errors.As(err, &ce) || (r.route != nil && (modelrun.CanFallback(err) || timedOut))
+			if err == nil || !retry || ctx.Err() != nil {
+				break
+			}
+		}
+		// A route found used up a moment ago is not asked again, unless it is the last.
+		if next.route != nil && i < len(steps)-1 && modelrun.UsedUp(*next.route) {
+			continue
+		}
+		if used >= 0 {
+			fmt.Fprintf(os.Stderr, "verify: %v; this batch runs again on %s\n", err, label(next.model, next.route))
+		}
+		var c float64
+		vs, c, timedOut, err = one(next.model, next.route, i > 0)
+		cost += c
+		used = i
+	}
+	if used > 0 {
+		r.fellBack++
+		r.fellBackTo = steps[used].model
+	}
+	return vs, label(steps[used].model, steps[used].route), cost, timedOut, err
 }
 
 func (r *verifyRun) count(model string, n int) {
@@ -795,7 +831,7 @@ func (r *verifyRun) modelSummary() string {
 		s = ", by model: " + strings.Join(parts, ", ")
 	}
 	if r.fellBack > 0 {
-		s += fmt.Sprintf("; %d batch(es) fell back to %s", r.fellBack, r.fallback)
+		s += fmt.Sprintf("; %d batch(es) fell back to %s", r.fellBack, r.fellBackTo)
 	}
 	return s
 }

@@ -157,11 +157,9 @@ func parse(name string, data []byte) (Result, error) {
 				result.CostUSD, result.CostReported = costValue(event, "total_cost_usd")
 				u := obj(event, "tokens")
 				result.InputTokens = int(num(u, "input") + num(u, "cache_read") + num(u, "cache_write"))
-				if num(event, "exit_code") != 0 {
-					return result, eventFailure(event, str(event, "result"))
-				}
-				if bad, _ := event["is_error"].(bool); bad {
-					return result, eventFailure(event, str(event, "result"))
+				failed, _ := event["is_error"].(bool)
+				if failed || num(event, "exit_code") != 0 {
+					return result, hermesFailure(event)
 				}
 				result.Text = str(event, "result")
 				if result.Text == "" {

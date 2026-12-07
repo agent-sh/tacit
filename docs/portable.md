@@ -42,7 +42,7 @@ Precedence is file defaults, then `TACIT_*` environment overrides, then command 
 
 Claude is optional. Supported runner names are `claude`, `codex`, `hermes`, `grok`, `pi`, `muse` and `agy`. Install and log in to the CLI you select. Tacit uses that CLI's provider configuration; it holds no provider credentials.
 
-[config/example.yaml](../config/example.yaml) provides generic Claude aliases. Users select their own runners, model versions, effort, profiles and fallback routes in the ignored local file. Each fallback is attempted once and does not start another fallback.
+[config/example.yaml](../config/example.yaml) provides generic Claude aliases. Users select their own runners, model versions, effort, profiles, providers and fallback routes in the ignored local file. A fallback may name its own `fallback`, and each route of that chain is attempted once.
 
 A Codex profile is `~/.codex/<name>.config.toml` (or under `CODEX_HOME`). Select it through `profiles`, or use the CLI's provider configuration. Provider credentials stay in Codex's own auth store or environment.
 
@@ -63,7 +63,7 @@ runner_args:
 
 `runners` accepts `dream`, `curate`, `judge` and `verify`. An omitted role inherits `runner`. `tacit --runner muse dream` overrides all role selections for that invocation. `models` accepts the same roles plus `verify_fallback`; those values go to the selected CLI's `--model`. An explicit runner selection disables the shipped fallback for that role. Configure your desired fallback separately. `models.verify_fallback` remains a legacy same-runner override.
 
-`efforts` sets per-role reasoning effort. `profiles` selects per-role Codex profiles. These override general runner arguments without editing the CLI's shared profile. `fallbacks` accepts a route with `runner`, `model`, `effort` and `profile`; `null` disables it:
+`efforts` sets per-role reasoning effort. `profiles` selects per-role Codex profiles. These override general runner arguments without editing the CLI's shared profile. `providers` selects a per-role Hermes provider. `fallbacks` accepts a route with `runner`, `model`, `effort`, `profile`, `provider` and `fallback`; `null` disables it:
 
 ```yaml
 fallbacks:
@@ -71,6 +71,26 @@ fallbacks:
     runner: claude
     model: haiku
   verify: null
+```
+
+A chain through three Hermes providers, in the order they are tried:
+
+```yaml
+runners:
+  curate: hermes
+providers:
+  curate: first-provider
+models:
+  curate: first-model
+fallbacks:
+  curate:
+    runner: hermes
+    provider: second-provider
+    model: second-model
+    fallback:
+      runner: hermes
+      provider: third-provider
+      model: third-model
 ```
 
 Fallbacks run for provider capacity, temporary service failures, expired authentication, missing runners or an attempt deadline. Invalid model output, provider refusals, bad model IDs and access-denied responses stop the job. Model attempts reuse the verifier's existing 20-minute bound; `timeouts: {dream: 10m}` changes a role's bound. The caller's overall deadline still applies. Explicit empty `efforts` or `profiles` values clear the role default.

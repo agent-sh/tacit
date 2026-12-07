@@ -50,19 +50,47 @@ func runPlan(ctx context.Context, role string, primary Route, fallback *Route, p
 		answer.Route = r
 		return answer, err
 	}
-	answer, err := one(primary, false)
-	if err == nil || fallback == nil || *fallback == primary || ctx.Err() != nil || !CanFallback(err) {
-		return answer, err
+	steps := []Route{primary}
+	if fallback != nil {
+		for _, step := range fallback.Chain() {
+			if !step.Same(steps[len(steps)-1]) {
+				steps = append(steps, step)
+			}
+		}
 	}
-	fmt.Fprintf(os.Stderr, "tacit: %s unavailable (%v); trying %s\n", primary.Label(), err, fallback.Label())
-	next, nextErr := one(*fallback, true)
-	next.CostUSD += answer.CostUSD
-	next.InputTokens += answer.InputTokens
-	next.CostReported = answer.CostReported && next.CostReported
-	if nextErr != nil {
-		return next, fmt.Errorf("primary %s failed: %v; fallback %s: %w", primary.Label(), err, fallback.Label(), nextErr)
+	var answer Result
+	var failed string
+	var last Route
+	called := false
+	for i, step := range steps {
+		if called && (err == nil || ctx.Err() != nil || !CanFallback(err)) {
+			break
+		}
+		// The last route is always tried: something has to answer or say why not.
+		if UsedUp(step) && i < len(steps)-1 {
+			continue
+		}
+		if called {
+			fmt.Fprintf(os.Stderr, "tacit: %s unavailable (%v); trying %s\n", last.Label(), err, step.Label())
+			if failed == "" {
+				failed = fmt.Sprintf("primary %s failed: %v", last.Label(), err)
+			} else {
+				failed += fmt.Sprintf("; fallback %s: %v", last.Label(), err)
+			}
+		}
+		next, nextErr := one(step, i > 0)
+		if called {
+			next.CostUSD += answer.CostUSD
+			next.InputTokens += answer.InputTokens
+			next.CostReported = answer.CostReported && next.CostReported
+		}
+		NoteFailure(step, nextErr)
+		answer, err, last, called = next, nextErr, step, true
 	}
-	return next, nil
+	if err != nil && failed != "" {
+		return answer, fmt.Errorf("%s; fallback %s: %w", failed, last.Label(), err)
+	}
+	return answer, err
 }
 
 // Role options follow the tool's general runner_args, so a job's effort/profile
@@ -71,6 +99,9 @@ func Args(r Route) ([]string, error) {
 	var args []string
 	if r.Profile != "" {
 		args = append(args, "--profile", r.Profile)
+	}
+	if r.Provider != "" {
+		args = append(args, "--provider", r.Provider)
 	}
 	if r.Effort != "" {
 		switch r.Runner {

@@ -17,6 +17,27 @@ type Route struct {
 	Model   string `json:"model,omitempty" yaml:"model"`
 	Effort  string `json:"effort,omitempty" yaml:"effort"`
 	Profile string `json:"profile,omitempty" yaml:"profile"`
+	// Provider picks the hermes provider this route runs on.
+	Provider string `json:"provider,omitempty" yaml:"provider"`
+	// Fallback is tried when this route, itself a fallback, cannot answer.
+	Fallback *Route `json:"fallback,omitempty" yaml:"fallback"`
+}
+
+// maxChain bounds a configured fallback chain.
+const maxChain = 8
+
+// Chain is the route followed by the routes it falls back to, in order.
+func (r Route) Chain() []Route {
+	chain := []Route{r}
+	for next := r.Fallback; next != nil && len(chain) < maxChain; next = next.Fallback {
+		chain = append(chain, *next)
+	}
+	return chain
+}
+
+// Same reports whether two routes ask the same model the same way.
+func (r Route) Same(o Route) bool {
+	return r.Runner == o.Runner && r.Model == o.Model && r.Effort == o.Effort && r.Profile == o.Profile && r.Provider == o.Provider
 }
 
 // Generic defaults keep new installs usable with one CLI. Operator-specific
@@ -110,12 +131,34 @@ func Resolve(role, model string) (Route, error) {
 	if v, set := os.LookupEnv(roleEnv(role, "PROFILE")); set {
 		r.Profile = strings.TrimSpace(v)
 	}
+	// A provider belongs to Hermes: a job moved to another runner leaves it behind.
+	if v, set := os.LookupEnv(roleEnv(role, "PROVIDER")); set && r.Runner == "hermes" {
+		r.Provider = strings.TrimSpace(v)
+	}
 	return r, Validate(r)
 }
 
 func Validate(r Route) error {
+	steps := 1
+	for next := r.Fallback; next != nil; next = next.Fallback {
+		if steps++; steps > maxChain {
+			return fmt.Errorf("a fallback chain holds at most %d routes", maxChain)
+		}
+	}
+	for _, step := range r.Chain() {
+		if err := validateStep(step); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateStep(r Route) error {
 	if !known(r.Runner) {
 		return fmt.Errorf("unknown runner %q", r.Runner)
+	}
+	if r.Provider != "" && r.Runner != "hermes" {
+		return fmt.Errorf("provider selection is supported by hermes; use runner_args for %s", r.Runner)
 	}
 	if r.Profile != "" && r.Runner != "codex" {
 		return fmt.Errorf("profile selection is supported by codex; use runner_args for %s", r.Runner)
@@ -181,6 +224,9 @@ func (r Route) Label() string {
 	m := r.Model
 	if m == "" {
 		m = "default"
+	}
+	if r.Provider != "" {
+		m = r.Provider + ":" + m
 	}
 	s := r.Runner + "/" + m
 	if r.Effort != "" {

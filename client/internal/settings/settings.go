@@ -102,6 +102,7 @@ type Config struct {
 	StaleWorkers int                        `yaml:"stale_workers"`
 	Efforts      map[string]string          `yaml:"efforts"`
 	Profiles     map[string]string          `yaml:"profiles"`
+	Providers    map[string]string          `yaml:"providers"`
 	Timeouts     map[string]string          `yaml:"timeouts"`
 	Fallbacks    map[string]*modelrun.Route `yaml:"fallbacks"`
 	RunnerArgs   map[string][]string        `yaml:"runner_args"`
@@ -365,7 +366,7 @@ func Load(path string, required bool) error {
 	validRole := func(role string) bool {
 		return role == "dream" || role == "curate" || role == "judge" || role == "verify" || role == "review"
 	}
-	for suffix, entries := range map[string]map[string]string{"EFFORT": c.Efforts, "PROFILE": c.Profiles, "TIMEOUT": c.Timeouts} {
+	for suffix, entries := range map[string]map[string]string{"EFFORT": c.Efforts, "PROFILE": c.Profiles, "PROVIDER": c.Providers, "TIMEOUT": c.Timeouts} {
 		for role, value := range entries {
 			if !validRole(role) {
 				return fmt.Errorf("unknown job role %q", role)

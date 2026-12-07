@@ -122,7 +122,7 @@ func doctorChecks(models bool, role string) ([]doctorCheck, bool) {
 		}
 		routes := []modelrun.Route{primary}
 		if fallback != nil {
-			routes = append(routes, *fallback)
+			routes = append(routes, fallback.Chain()...)
 		}
 		for i, route := range routes {
 			name := job

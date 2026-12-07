@@ -48,7 +48,7 @@ func ProviderFailure(status int, code, message string) *Failure {
 	switch status {
 	case 401:
 		kind = "authentication"
-	case 429, 503, 529:
+	case 402, 429, 503, 529: // 402: the plan or balance is used up
 		kind = "capacity"
 	case 500, 502, 504:
 		kind = "unavailable"
@@ -118,4 +118,24 @@ func eventFailure(event map[string]any, message string) error {
 		return eventFailure(wrapped, str(obj(wrapped, "error"), "message"))
 	}
 	return ProviderFailure(status, code, message)
+}
+
+// hermesFailure classifies a failed Hermes turn from what the provider said:
+// its "error", or what follows "Provider said:" in "text". The rest of "text"
+// can be the model's own partial answer and is never read for a status.
+func hermesFailure(event map[string]any) error {
+	said := str(event, "error")
+	if said == "credentials or agent init failed" {
+		return ProviderFailure(401, "", said)
+	}
+	if !statusPattern.MatchString(said) {
+		text := str(event, "result")
+		if text == "" {
+			text = str(event, "text")
+		}
+		if i := strings.LastIndex(text, "Provider said:"); i >= 0 {
+			said = text[i:]
+		}
+	}
+	return eventFailure(event, said)
 }

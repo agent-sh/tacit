@@ -181,13 +181,14 @@ Every YAML option is listed here:
 | `models.verify_fallback` | `TACIT_VERIFY_FALLBACK_MODEL` | Legacy same-runner verifier fallback; an empty environment value disables it |
 | `efforts` | `TACIT_<ROLE>_EFFORT` | Per-role reasoning effort; omitted uses the CLI default, empty clears an override |
 | `profiles` | `TACIT_<ROLE>_PROFILE` | Per-role Codex profile name; empty clears it |
+| `providers` | `TACIT_<ROLE>_PROVIDER` | Per-role Hermes provider, passed as `--provider`; empty clears it |
 | `dream_max_runtime` | `TACIT_DREAM_MAX_RUNTIME` | Extraction batch runtime; default `45m`, `0` disables the batch limit; `dream --max-runtime` wins |
 | `dream_agent_windows` | `TACIT_DREAM_AGENT_WINDOWS` | Dream windows with no turn of the owner's: `all` (default), `recent:<days>` or `none`; an owner window whose agent content is not taken is cut to the owner's turns with 12 lines around each; `dream --agent-windows` wins (SPEC.md "Owner windows and agent windows") |
 | `stale_workers` | `TACIT_STALE_WORKERS` | Facts the stale step checks at once, each with its own git commands; default `4`; set `1` on a busy machine; `stale --workers` wins |
 | `timeouts` | `TACIT_<ROLE>_TIMEOUT` | Positive Go duration per model attempt, such as `10m`; default `20m` |
 | `commands` | `TACIT_<TOOL>_COMMAND` | Executable name or path; default is the tool name |
 | `runner_args` | `TACIT_<TOOL>_ARGS` | Extra argv without a shell; YAML list or JSON array in the environment |
-| `fallbacks` | `TACIT_<ROLE>_FALLBACK` | One fallback route per role; JSON object in environment, `null` disables it |
+| `fallbacks` | `TACIT_<ROLE>_FALLBACK` | The fallback route per role, which may name its own `fallback`; JSON object in environment, `null` disables it |
 
 `<ROLE>` is `curate`, `judge`, `dream` or `verify` (uppercase in environment names). `<TOOL>` is `claude`, `codex`, `hermes`, `grok`, `pi`, `muse` or `agy`. An explicit non-Claude runner uses its own model when no model is set. Per-role effort/profile options take precedence over general runner arguments. Accepted effort values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` and `ultra`, subject to the selected CLI/model. Effort adapters exist for Claude, Codex, Grok, Muse and pi; use `runner_args` for other tools.
 
@@ -199,8 +200,10 @@ A fallback route has these fields:
 | `model` | Model ID; omitted uses that CLI's default |
 | `effort` | Optional reasoning effort |
 | `profile` | Optional Codex profile name |
+| `provider` | Optional Hermes provider |
+| `fallback` | Optional route to try when this one cannot answer either |
 
-The generic verifier fallback is Claude `sonnet`; other roles have none. An explicit runner or model selection disables that generic fallback unless one is configured. An explicit `TACIT_<ROLE>_FALLBACK` route wins over the legacy `TACIT_<ROLE>_FALLBACK_MODEL` override. Fallbacks run once for provider capacity, temporary service failures, expired authentication, a missing runner or an attempt deadline. Provider status and error codes decide whether to retry. They never start another fallback. Refusals, access denial and malformed output stop the job.
+The generic verifier fallback is Claude `sonnet`; other roles have none. An explicit runner or model selection disables that generic fallback unless one is configured. An explicit `TACIT_<ROLE>_FALLBACK` route wins over the legacy `TACIT_<ROLE>_FALLBACK_MODEL` override. Fallbacks run for provider capacity, temporary service failures, expired authentication, a missing runner or an attempt deadline. Provider status and error codes decide whether to retry; HTTP 402 counts as capacity. Each route of a chain is attempted once, in order. A route whose provider reports a used-up plan or quota is skipped for 15 minutes by later calls of the same run, unless it is the last one. Refusals, access denial and malformed output stop the job.
 
 For example, users can choose different runners without publishing their settings:
 
