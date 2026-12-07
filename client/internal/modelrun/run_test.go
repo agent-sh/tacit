@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
-		b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "prompt": string(input), "cwd": cwd, "job": os.Getenv("TACIT_MODEL_JOB"), "grok_home": os.Getenv("GROK_HOME")})
+		b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "prompt": string(input), "cwd": cwd, "job": os.Getenv("TACIT_MODEL_JOB"), "grok_home": os.Getenv("GROK_HOME"), "stale": os.Getenv("HERMES_API_CALL_STALE_TIMEOUT")})
 		_ = os.WriteFile(os.Getenv("TACIT_TEST_CAPTURE"), b, 0600)
 		response := responses[name]
 		if override := os.Getenv("TACIT_TEST_RESPONSE"); override != "" {
@@ -229,4 +229,30 @@ func TestInstalledDefaultRoute(t *testing.T) {
 		t.Fatalf("unexpected reply %q", res.Text)
 	}
 	t.Logf("completed: %s; input_tokens=%d", res.Route.Label(), res.InputTokens)
+}
+
+func TestHermesJobsOutlastTheSafeModeStaleDefault(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TACIT_DREAM_RUNNER", "hermes")
+	t.Setenv("TACIT_HERMES_COMMAND", exe)
+	t.Setenv("TACIT_TEST_RUNNER", "hermes")
+	for set, want := range map[string]string{"": "600", "45": "45"} {
+		capture := filepath.Join(t.TempDir(), "capture.json")
+		t.Setenv("TACIT_TEST_CAPTURE", capture)
+		t.Setenv("HERMES_API_CALL_STALE_TIMEOUT", set)
+		if set == "" {
+			os.Unsetenv("HERMES_API_CALL_STALE_TIMEOUT")
+		}
+		if _, err := Run(context.Background(), "dream", "m", "synthetic", "12345678-1234-4234-8234-123456789abc"); err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Stale string }
+		b, err := os.ReadFile(capture)
+		if err != nil || json.Unmarshal(b, &got) != nil || got.Stale != want {
+			t.Fatalf("set %q: job saw %q, want %q (%v)", set, got.Stale, want, err)
+		}
+	}
 }

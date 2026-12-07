@@ -129,6 +129,11 @@ func Run(ctx context.Context, role, model, prompt, sessionID string) (answer Res
 	}
 	if name == "hermes" {
 		cmd.Env = append(cmd.Env, "HERMES_SAFE_MODE=1", "HERMES_IGNORE_RULES=1")
+		// Safe mode also drops the provider's stale-call timeout from the user's config, and
+		// Hermes then abandons a non-streaming call after 90 s, which a long answer outlasts.
+		if _, set := os.LookupEnv("HERMES_API_CALL_STALE_TIMEOUT"); !set {
+			cmd.Env = append(cmd.Env, "HERMES_API_CALL_STALE_TIMEOUT=600")
+		}
 	}
 	cmd.Stdin = strings.NewReader(input)
 	platform.Prepare(cmd)
